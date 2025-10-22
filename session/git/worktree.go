@@ -29,6 +29,8 @@ type GitWorktree struct {
 	branchName string
 	// Base commit hash for the worktree
 	baseCommitSHA string
+	// Base branch to create the new branch from (empty string means HEAD)
+	baseBranch string
 }
 
 func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName string, branchName string, baseCommitSHA string) *GitWorktree {
@@ -42,7 +44,8 @@ func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName
 }
 
 // NewGitWorktree creates a new GitWorktree instance
-func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, branchname string, err error) {
+// baseBranch: the branch to create the new branch from (empty string means HEAD)
+func NewGitWorktree(repoPath string, sessionName string, baseBranch string) (tree *GitWorktree, branchname string, err error) {
 	cfg := config.LoadConfig()
 	sanitizedName := sanitizeBranchName(sessionName)
 	branchName := fmt.Sprintf("%s%s", cfg.BranchPrefix, sanitizedName)
@@ -73,6 +76,7 @@ func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, bra
 		sessionName:  sessionName,
 		branchName:   branchName,
 		worktreePath: worktreePath,
+		baseBranch:   baseBranch,
 	}, branchName, nil
 }
 

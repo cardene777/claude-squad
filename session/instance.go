@@ -35,6 +35,8 @@ type Instance struct {
 	Path string
 	// Branch is the branch of the instance.
 	Branch string
+	// BaseBranch is the branch this instance was created from (empty string means HEAD)
+	BaseBranch string
 	// Status is the status of the instance.
 	Status Status
 	// Program is the program to run in the instance.
@@ -67,16 +69,17 @@ type Instance struct {
 // ToInstanceData converts an Instance to its serializable form
 func (i *Instance) ToInstanceData() InstanceData {
 	data := InstanceData{
-		Title:     i.Title,
-		Path:      i.Path,
-		Branch:    i.Branch,
-		Status:    i.Status,
-		Height:    i.Height,
-		Width:     i.Width,
-		CreatedAt: i.CreatedAt,
-		UpdatedAt: time.Now(),
-		Program:   i.Program,
-		AutoYes:   i.AutoYes,
+		Title:      i.Title,
+		Path:       i.Path,
+		Branch:     i.Branch,
+		BaseBranch: i.BaseBranch,
+		Status:     i.Status,
+		Height:     i.Height,
+		Width:      i.Width,
+		CreatedAt:  i.CreatedAt,
+		UpdatedAt:  time.Now(),
+		Program:    i.Program,
+		AutoYes:    i.AutoYes,
 	}
 
 	// Only include worktree data if gitWorktree is initialized
@@ -105,15 +108,16 @@ func (i *Instance) ToInstanceData() InstanceData {
 // FromInstanceData creates a new Instance from serialized data
 func FromInstanceData(data InstanceData) (*Instance, error) {
 	instance := &Instance{
-		Title:     data.Title,
-		Path:      data.Path,
-		Branch:    data.Branch,
-		Status:    data.Status,
-		Height:    data.Height,
-		Width:     data.Width,
-		CreatedAt: data.CreatedAt,
-		UpdatedAt: data.UpdatedAt,
-		Program:   data.Program,
+		Title:      data.Title,
+		Path:       data.Path,
+		Branch:     data.Branch,
+		BaseBranch: data.BaseBranch,
+		Status:     data.Status,
+		Height:     data.Height,
+		Width:      data.Width,
+		CreatedAt:  data.CreatedAt,
+		UpdatedAt:  data.UpdatedAt,
+		Program:    data.Program,
 		gitWorktree: git.NewGitWorktreeFromStorage(
 			data.Worktree.RepoPath,
 			data.Worktree.WorktreePath,
@@ -150,6 +154,8 @@ type InstanceOptions struct {
 	Program string
 	// If AutoYes is true, then
 	AutoYes bool
+	// BaseBranch is the branch to create the new branch from (empty string means HEAD)
+	BaseBranch string
 }
 
 func NewInstance(opts InstanceOptions) (*Instance, error) {
@@ -162,15 +168,16 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 	}
 
 	return &Instance{
-		Title:     opts.Title,
-		Status:    Ready,
-		Path:      absPath,
-		Program:   opts.Program,
-		Height:    0,
-		Width:     0,
-		CreatedAt: t,
-		UpdatedAt: t,
-		AutoYes:   false,
+		Title:      opts.Title,
+		Status:     Ready,
+		Path:       absPath,
+		Program:    opts.Program,
+		BaseBranch: opts.BaseBranch,
+		Height:     0,
+		Width:      0,
+		CreatedAt:  t,
+		UpdatedAt:  t,
+		AutoYes:    false,
 	}, nil
 }
 
@@ -202,7 +209,7 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 	i.tmuxSession = tmuxSession
 
 	if firstTimeSetup {
-		gitWorktree, branchName, err := git.NewGitWorktree(i.Path, i.Title)
+		gitWorktree, branchName, err := git.NewGitWorktree(i.Path, i.Title, i.BaseBranch)
 		if err != nil {
 			return fmt.Errorf("failed to create git worktree: %w", err)
 		}
