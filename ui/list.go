@@ -183,6 +183,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	remainingWidth -= diffWidth
 
 	branch := i.Branch
+
 	if i.Started() && hasMultipleRepos {
 		repoName, err := i.RepoName()
 		if err != nil {
@@ -212,12 +213,20 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 
 	branchLine := fmt.Sprintf("%s %s-%s%s%s", strings.Repeat(" ", len(prefix)), branchIcon, branch, spaces, diff)
 
-	// join title and subtitle
-	text := lipgloss.JoinVertical(
-		lipgloss.Left,
-		title,
-		descS.Render(branchLine),
-	)
+	// Add base branch info on a separate line if available
+	var baseBranchLine string
+	if i.BaseBranch != "" {
+		basePrefix := strings.Repeat(" ", len(prefix))
+		baseBranchLine = descS.Render(fmt.Sprintf("%s← from %s", basePrefix, i.BaseBranch))
+	}
+
+	// join title, branch line, and optionally base branch line
+	lines := []string{title, descS.Render(branchLine)}
+	if baseBranchLine != "" {
+		lines = append(lines, baseBranchLine)
+	}
+
+	text := lipgloss.JoinVertical(lipgloss.Left, lines...)
 
 	return text
 }
@@ -253,7 +262,7 @@ func (l *List) String() string {
 	for i, item := range l.items {
 		b.WriteString(l.renderer.Render(item, i+1, i == l.selectedIdx, len(l.repos) > 1))
 		if i != len(l.items)-1 {
-			b.WriteString("\n\n")
+			b.WriteString("\n")
 		}
 	}
 	return lipgloss.Place(l.width, l.height, lipgloss.Left, lipgloss.Top, b.String())

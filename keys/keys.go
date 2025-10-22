@@ -22,8 +22,12 @@ const (
 
 	KeyCheckout
 	KeyResume
-	KeyPrompt // New key for entering a prompt
-	KeyHelp   // Key for showing help screen
+	KeyPrompt            // New key for entering a prompt
+	KeyBranchFrom        // Key for creating branch from selected base branch
+	KeyBranchFromPrompt  // Key for creating branch from base with prompt
+	KeyMerge             // Key for merging to base branch
+	KeyCommitMerge       // Key for commit, merge to base, and pause
+	KeyHelp              // Key for showing help screen
 
 	// Diff keybindings
 	KeyShiftUp
@@ -39,9 +43,13 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"shift+up":   KeyShiftUp,
 	"shift+down": KeyShiftDown,
 	"N":          KeyPrompt,
+	"B":          KeyBranchFromPrompt,
 	"enter":      KeyEnter,
 	"o":          KeyEnter,
 	"n":          KeyNew,
+	"b":          KeyBranchFrom,
+	"m":          KeyMerge,
+	"M":          KeyCommitMerge,
 	"D":          KeyKill,
 	"q":          KeyQuit,
 	"tab":        KeyTab,
@@ -76,6 +84,22 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyNew: key.NewBinding(
 		key.WithKeys("n"),
 		key.WithHelp("n", "new"),
+	),
+	KeyBranchFrom: key.NewBinding(
+		key.WithKeys("b"),
+		key.WithHelp("b", "branch from"),
+	),
+	KeyBranchFromPrompt: key.NewBinding(
+		key.WithKeys("B"),
+		key.WithHelp("B", "branch from with prompt"),
+	),
+	KeyMerge: key.NewBinding(
+		key.WithKeys("m"),
+		key.WithHelp("m", "merge to base"),
+	),
+	KeyCommitMerge: key.NewBinding(
+		key.WithKeys("M"),
+		key.WithHelp("M", "commit+merge+pause"),
 	),
 	KeyKill: key.NewBinding(
 		key.WithKeys("D"),

@@ -36,6 +36,9 @@ type Config struct {
 	DaemonPollInterval int `json:"daemon_poll_interval"`
 	// BranchPrefix is the prefix used for git branches created by the application.
 	BranchPrefix string `json:"branch_prefix"`
+	// CopyFiles is a list of files to copy from the main repository to each worktree.
+	// These files are typically git-ignored configuration files like Makefile.toml or CLAUDE.local.md
+	CopyFiles []string `json:"copy_files,omitempty"`
 }
 
 // DefaultConfig returns the default configuration
@@ -58,6 +61,7 @@ func DefaultConfig() *Config {
 			}
 			return fmt.Sprintf("%s/", strings.ToLower(user.Username))
 		}(),
+		CopyFiles: []string{}, // Empty by default, user can configure as needed
 	}
 }
 

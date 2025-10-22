@@ -36,6 +36,8 @@ const (
 	stateDefault state = iota
 	// stateNew is the state when the user is creating a new instance.
 	stateNew
+	// stateSelectBranch is the state when the user is selecting a base branch.
+	stateSelectBranch
 	// statePrompt is the state when the user is entering a prompt.
 	statePrompt
 	// stateHelp is the state when a help screen is displayed.
@@ -70,6 +72,9 @@ type home struct {
 	// promptAfterName tracks if we should enter prompt mode after naming
 	promptAfterName bool
 
+	// skipBranchSelection tracks if we should skip branch selection (for 'n' command)
+	skipBranchSelection bool
+
 	// keySent is used to manage underlining menu items
 	keySent bool
 
@@ -91,6 +96,8 @@ type home struct {
 	textOverlay *overlay.TextOverlay
 	// confirmationOverlay displays confirmation modals
 	confirmationOverlay *overlay.ConfirmationOverlay
+	// branchSelector handles branch selection for new instances
+	branchSelector *overlay.BranchSelector
 }
 
 func newHome(ctx context.Context, program string, autoYes bool) *home {
@@ -270,7 +277,7 @@ func (m *home) handleMenuHighlighting(msg tea.KeyMsg) (cmd tea.Cmd, returnEarly 
 		m.keySent = false
 		return nil, false
 	}
-	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm {
+	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm || m.state == stateSelectBranch {
 		return nil, false
 	}
 	// If it's in the global keymap, we should try to highlight it.
@@ -324,41 +331,64 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 		instance := m.list.GetInstances()[m.list.NumInstances()-1]
 		switch msg.Type {
-		// Start the instance (enable previews etc) and go back to the main menu state.
+		// Transition to branch selection or start instance directly
 		case tea.KeyEnter:
 			if len(instance.Title) == 0 {
 				return m, m.handleError(fmt.Errorf("title cannot be empty"))
 			}
 
-			if err := instance.Start(true); err != nil {
-				m.list.Kill()
+			// Check if we should skip branch selection (for 'n' command)
+			if m.skipBranchSelection {
+				// Start instance directly with HEAD (empty BaseBranch)
+				instance.BaseBranch = ""
+
+				if err := instance.Start(true); err != nil {
+					m.list.Kill()
+					m.state = stateDefault
+					return m, m.handleError(err)
+				}
+
+				if err := m.storage.SaveInstances(m.list.GetInstances()); err != nil {
+					return m, m.handleError(err)
+				}
+
+				m.newInstanceFinalizer()
+				if m.autoYes {
+					instance.AutoYes = true
+				}
+
+				m.skipBranchSelection = false
 				m.state = stateDefault
-				return m, m.handleError(err)
-			}
-			// Save after adding new instance
-			if err := m.storage.SaveInstances(m.list.GetInstances()); err != nil {
-				return m, m.handleError(err)
-			}
-			// Instance added successfully, call the finalizer.
-			m.newInstanceFinalizer()
-			if m.autoYes {
-				instance.AutoYes = true
+
+				if m.promptAfterName {
+					m.state = statePrompt
+					m.menu.SetState(ui.StatePrompt)
+					m.textInputOverlay = overlay.NewTextInputOverlay("Enter prompt", "")
+					m.promptAfterName = false
+				} else {
+					m.menu.SetState(ui.StateDefault)
+					m.showHelpScreen(helpStart(instance), nil)
+				}
+
+				return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
 			}
 
-			m.newInstanceFinalizer()
-			m.state = stateDefault
-			if m.promptAfterName {
-				m.state = statePrompt
-				m.menu.SetState(ui.StatePrompt)
-				// Initialize the text input overlay
-				m.textInputOverlay = overlay.NewTextInputOverlay("Enter prompt", "")
-				m.promptAfterName = false
-			} else {
-				m.menu.SetState(ui.StateDefault)
-				m.showHelpScreen(helpStart(instance), nil)
+			// Show branch selector for 'b' command
+			// Get current base branch from selected instance if available
+			currentBase := ""
+			if selected := m.list.GetSelectedInstance(); selected != nil {
+				currentBase = selected.BaseBranch
 			}
 
-			return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
+			branchSelector, err := overlay.NewBranchSelector(".", currentBase)
+			if err != nil {
+				return m, m.handleError(fmt.Errorf("failed to initialize branch selector: %w", err))
+			}
+			m.branchSelector = branchSelector
+			m.state = stateSelectBranch
+			m.menu.SetState(ui.StateSelectBranch)
+
+			return m, tea.WindowSize()
 		case tea.KeyRunes:
 			if len(instance.Title) >= 32 {
 				return m, m.handleError(fmt.Errorf("title cannot be longer than 32 characters"))
@@ -392,6 +422,70 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		default:
 		}
 		return m, nil
+	} else if m.state == stateSelectBranch {
+		// Handle branch selection
+		if msg.String() == "ctrl+c" {
+			// Cancel branch selection, go back to default
+			m.state = stateDefault
+			m.branchSelector = nil
+			m.list.Kill()
+			return m, tea.Sequence(
+				tea.WindowSize(),
+				func() tea.Msg {
+					m.menu.SetState(ui.StateDefault)
+					return nil
+				},
+			)
+		}
+
+		if msg.Type == tea.KeyEnter {
+			// Get selected branch
+			selectedBranch := m.branchSelector.GetSelectedBranch()
+			instance := m.list.GetInstances()[m.list.NumInstances()-1]
+
+			// Set the base branch for the instance
+			instance.BaseBranch = selectedBranch
+
+			// Start the instance
+			if err := instance.Start(true); err != nil {
+				m.list.Kill()
+				m.state = stateDefault
+				m.branchSelector = nil
+				return m, m.handleError(err)
+			}
+
+			// Save after adding new instance
+			if err := m.storage.SaveInstances(m.list.GetInstances()); err != nil {
+				return m, m.handleError(err)
+			}
+
+			// Instance added successfully, call the finalizer
+			m.newInstanceFinalizer()
+			if m.autoYes {
+				instance.AutoYes = true
+			}
+
+			m.branchSelector = nil
+			m.state = stateDefault
+
+			if m.promptAfterName {
+				m.state = statePrompt
+				m.menu.SetState(ui.StatePrompt)
+				// Initialize the text input overlay
+				m.textInputOverlay = overlay.NewTextInputOverlay("Enter prompt", "")
+				m.promptAfterName = false
+			} else {
+				m.menu.SetState(ui.StateDefault)
+				m.showHelpScreen(helpStart(instance), nil)
+			}
+
+			return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
+		}
+
+		// Update branch selector with key events
+		var cmd tea.Cmd
+		m.branchSelector, cmd = m.branchSelector.Update(msg)
+		return m, cmd
 	} else if m.state == statePrompt {
 		// Use the new TextInputOverlay component to handle all key events
 		shouldClose := m.textInputOverlay.HandleKeyPress(msg)
@@ -505,6 +599,50 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		m.list.SetSelectedInstance(m.list.NumInstances() - 1)
 		m.state = stateNew
 		m.menu.SetState(ui.StateNewInstance)
+		m.skipBranchSelection = true // Skip branch selection for 'n'
+
+		return m, nil
+	case keys.KeyBranchFrom:
+		if m.list.NumInstances() >= GlobalInstanceLimit {
+			return m, m.handleError(
+				fmt.Errorf("you can't create more than %d instances", GlobalInstanceLimit))
+		}
+		instance, err := session.NewInstance(session.InstanceOptions{
+			Title:   "",
+			Path:    ".",
+			Program: m.program,
+		})
+		if err != nil {
+			return m, m.handleError(err)
+		}
+
+		m.newInstanceFinalizer = m.list.AddInstance(instance)
+		m.list.SetSelectedInstance(m.list.NumInstances() - 1)
+		m.state = stateNew
+		m.menu.SetState(ui.StateNewInstance)
+		m.skipBranchSelection = false // Show branch selection for 'b'
+
+		return m, nil
+	case keys.KeyBranchFromPrompt:
+		if m.list.NumInstances() >= GlobalInstanceLimit {
+			return m, m.handleError(
+				fmt.Errorf("you can't create more than %d instances", GlobalInstanceLimit))
+		}
+		instance, err := session.NewInstance(session.InstanceOptions{
+			Title:   "",
+			Path:    ".",
+			Program: m.program,
+		})
+		if err != nil {
+			return m, m.handleError(err)
+		}
+
+		m.newInstanceFinalizer = m.list.AddInstance(instance)
+		m.list.SetSelectedInstance(m.list.NumInstances() - 1)
+		m.state = stateNew
+		m.menu.SetState(ui.StateNewInstance)
+		m.skipBranchSelection = false // Show branch selection for 'B'
+		m.promptAfterName = true       // Show prompt after branch selection
 
 		return m, nil
 	case keys.KeyUp:
@@ -582,6 +720,83 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		// Show confirmation modal
 		message := fmt.Sprintf("[!] Push changes from session '%s'?", selected.Title)
 		return m, m.confirmAction(message, pushAction)
+	case keys.KeyMerge:
+		selected := m.list.GetSelectedInstance()
+		if selected == nil {
+			return m, nil
+		}
+
+		if selected.Status == session.Paused {
+			return m, m.handleError(fmt.Errorf("cannot merge a paused session. Resume it first with 'r'"))
+		}
+
+		if selected.BaseBranch == "" {
+			return m, m.handleError(fmt.Errorf("no base branch set for this session"))
+		}
+
+		// Create the merge action
+		mergeAction := func() tea.Msg {
+			worktree, err := selected.GetGitWorktree()
+			if err != nil {
+				return err
+			}
+			if err := worktree.MergeToBase(selected.BaseBranch); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		// Show confirmation modal
+		message := fmt.Sprintf("Merge '%s' into '%s'?", selected.Branch, selected.BaseBranch)
+		return m, m.confirmAction(message, func() tea.Msg {
+			if err := mergeAction(); err != nil {
+				return m.handleError(err.(error))
+			}
+			return nil
+		})
+	case keys.KeyCommitMerge:
+		selected := m.list.GetSelectedInstance()
+		if selected == nil {
+			return m, nil
+		}
+
+		if selected.Status == session.Paused {
+			return m, m.handleError(fmt.Errorf("cannot commit+merge a paused session"))
+		}
+
+		if selected.BaseBranch == "" {
+			return m, m.handleError(fmt.Errorf("no base branch set for this session"))
+		}
+
+		// Create the commit+merge+pause action
+		commitMergeAction := func() tea.Msg {
+			worktree, err := selected.GetGitWorktree()
+			if err != nil {
+				return err
+			}
+
+			// First, merge to base branch
+			if err := worktree.MergeToBase(selected.BaseBranch); err != nil {
+				return err
+			}
+
+			// Then pause the session
+			if err := selected.Pause(); err != nil {
+				return err
+			}
+
+			m.instanceChanged()
+			return nil
+		}
+
+		// Show confirmation modal
+		message := fmt.Sprintf("Commit, merge '%s' into '%s', and pause?", selected.Branch, selected.BaseBranch)
+		return m, m.confirmAction(message, func() tea.Msg {
+			if err := commitMergeAction(); err != nil {
+				return m.handleError(err.(error))
+			}
+			return nil
+		})
 	case keys.KeyCheckout:
 		selected := m.list.GetSelectedInstance()
 		if selected == nil {
@@ -731,7 +946,12 @@ func (m *home) View() string {
 		m.errBox.String(),
 	)
 
-	if m.state == statePrompt {
+	if m.state == stateSelectBranch {
+		if m.branchSelector == nil {
+			log.ErrorLog.Printf("branch selector is nil")
+		}
+		return overlay.PlaceOverlay(0, 0, m.branchSelector.View(), mainView, true, true)
+	} else if m.state == statePrompt {
 		if m.textInputOverlay == nil {
 			log.ErrorLog.Printf("text input overlay is nil")
 		}

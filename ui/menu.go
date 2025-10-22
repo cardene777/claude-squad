@@ -39,6 +39,7 @@ const (
 	StateDefault MenuState = iota
 	StateEmpty
 	StateNewInstance
+	StateSelectBranch
 	StatePrompt
 )
 
@@ -53,7 +54,7 @@ type Menu struct {
 	keyDown keys.KeyName
 }
 
-var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyHelp, keys.KeyQuit}
+var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyBranchFrom, keys.KeyPrompt, keys.KeyBranchFromPrompt, keys.KeyHelp, keys.KeyQuit}
 var newInstanceMenuOptions = []keys.KeyName{keys.KeySubmitName}
 var promptMenuOptions = []keys.KeyName{keys.KeySubmitName}
 
@@ -115,6 +116,8 @@ func (m *Menu) updateOptions() {
 		}
 	case StateNewInstance:
 		m.options = newInstanceMenuOptions
+	case StateSelectBranch:
+		m.options = []keys.KeyName{keys.KeyEnter, keys.KeyUp, keys.KeyDown}
 	case StatePrompt:
 		m.options = promptMenuOptions
 	}
@@ -126,6 +129,12 @@ func (m *Menu) addInstanceOptions() {
 
 	// Action group
 	actionGroup := []keys.KeyName{keys.KeyEnter, keys.KeySubmit}
+
+	// Only show merge options if session is not paused
+	if m.instance.Status != session.Paused {
+		actionGroup = append(actionGroup, keys.KeyMerge, keys.KeyCommitMerge)
+	}
+
 	if m.instance.Status == session.Paused {
 		actionGroup = append(actionGroup, keys.KeyResume)
 	} else {
@@ -162,8 +171,8 @@ func (m *Menu) String() string {
 		end   int
 	}{
 		{0, 2}, // Instance management group (n, d)
-		{2, 5}, // Action group (enter, submit, pause/resume)
-		{6, 8}, // System group (tab, help, q)
+		{2, 7}, // Action group (enter, submit, merge, commit+merge, pause/resume)
+		{8, 10}, // System group (tab, help, q)
 	}
 
 	for i, k := range m.options {
@@ -183,8 +192,8 @@ func (m *Menu) String() string {
 		var inActionGroup bool
 		switch m.state {
 		case StateEmpty:
-			// For empty state, the action group is the first group
-			inActionGroup = i <= 1
+			// For empty state, the action group is the first group (n, b, N, B)
+			inActionGroup = i <= 3
 		default:
 			// For other states, the action group is the second group
 			inActionGroup = i >= groups[1].start && i < groups[1].end

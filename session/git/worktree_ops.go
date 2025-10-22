@@ -1,8 +1,10 @@
 package git
 
 import (
+	"claude-squad/config"
 	"claude-squad/log"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +17,9 @@ import (
 // Setup creates a new worktree for the session
 func (g *GitWorktree) Setup() error {
 	// Ensure worktrees directory exists early (can be done in parallel with branch check)
-	worktreesDir, err := getWorktreeDirectory()
-	if err != nil {
-		return fmt.Errorf("failed to get worktree directory: %w", err)
+	worktreesDir, dirErr := getWorktreeDirectory()
+	if dirErr != nil {
+		return fmt.Errorf("failed to get worktree directory: %w", dirErr)
 	}
 
 	// Create directory and check branch existence in parallel
@@ -31,14 +33,14 @@ func (g *GitWorktree) Setup() error {
 
 	// Goroutine for branch check
 	go func() {
-		repo, err := git.PlainOpen(g.repoPath)
-		if err != nil {
-			errChan <- fmt.Errorf("failed to open repository: %w", err)
+		repo, repoErr := git.PlainOpen(g.repoPath)
+		if repoErr != nil {
+			errChan <- fmt.Errorf("failed to open repository: %w", repoErr)
 			return
 		}
 
 		branchRef := plumbing.NewBranchReferenceName(g.branchName)
-		if _, err := repo.Reference(branchRef, false); err == nil {
+		if _, refErr := repo.Reference(branchRef, false); refErr == nil {
 			branchExists = true
 		}
 		errChan <- nil
@@ -46,15 +48,23 @@ func (g *GitWorktree) Setup() error {
 
 	// Wait for both operations
 	for i := 0; i < 2; i++ {
-		if err := <-errChan; err != nil {
-			return err
+		if chErr := <-errChan; chErr != nil {
+			return chErr
 		}
 	}
 
+	var err error
 	if branchExists {
-		return g.setupFromExistingBranch()
+		err = g.setupFromExistingBranch()
+	} else {
+		err = g.setupNewWorktree()
 	}
-	return g.setupNewWorktree()
+
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // setupFromExistingBranch creates a worktree from an existing branch
@@ -67,6 +77,12 @@ func (g *GitWorktree) setupFromExistingBranch() error {
 	// Create a new worktree from the existing branch
 	if _, err := g.runGitCommand(g.repoPath, "worktree", "add", g.worktreePath, g.branchName); err != nil {
 		return fmt.Errorf("failed to create worktree from branch %s: %w", g.branchName, err)
+	}
+
+	// Copy configured files to the worktree
+	if copyErr := g.copyConfiguredFiles(); copyErr != nil {
+		log.WarningLog.Printf("failed to copy configured files: %v", copyErr)
+		// Don't fail the entire setup if file copying fails
 	}
 
 	return nil
@@ -94,24 +110,35 @@ func (g *GitWorktree) setupNewWorktree() error {
 		return fmt.Errorf("failed to cleanup existing branch: %w", err)
 	}
 
-	output, err := g.runGitCommand(g.repoPath, "rev-parse", "HEAD")
+	// Determine the base reference (branch or HEAD)
+	baseRef := "HEAD"
+	if g.baseBranch != "" {
+		baseRef = g.baseBranch
+	}
+
+	output, err := g.runGitCommand(g.repoPath, "rev-parse", baseRef)
 	if err != nil {
 		if strings.Contains(err.Error(), "fatal: ambiguous argument 'HEAD'") ||
 			strings.Contains(err.Error(), "fatal: not a valid object name") ||
 			strings.Contains(err.Error(), "fatal: HEAD: not a valid object name") {
 			return fmt.Errorf("this appears to be a brand new repository: please create an initial commit before creating an instance")
 		}
-		return fmt.Errorf("failed to get HEAD commit hash: %w", err)
+		return fmt.Errorf("failed to get commit hash for %s: %w", baseRef, err)
 	}
-	headCommit := strings.TrimSpace(string(output))
-	g.baseCommitSHA = headCommit
+	baseCommit := strings.TrimSpace(string(output))
+	g.baseCommitSHA = baseCommit
 
-	// Create a new worktree from the HEAD commit
+	// Create a new worktree from the base commit (HEAD or specified branch)
 	// Otherwise, we'll inherit uncommitted changes from the previous worktree.
 	// This way, we can start the worktree with a clean slate.
-	// TODO: we might want to give an option to use main/master instead of the current branch.
-	if _, err := g.runGitCommand(g.repoPath, "worktree", "add", "-b", g.branchName, g.worktreePath, headCommit); err != nil {
-		return fmt.Errorf("failed to create worktree from commit %s: %w", headCommit, err)
+	if _, err := g.runGitCommand(g.repoPath, "worktree", "add", "-b", g.branchName, g.worktreePath, baseCommit); err != nil {
+		return fmt.Errorf("failed to create worktree from commit %s: %w", baseCommit, err)
+	}
+
+	// Copy configured files to the worktree
+	if copyErr := g.copyConfiguredFiles(); copyErr != nil {
+		log.WarningLog.Printf("failed to copy configured files: %v", copyErr)
+		// Don't fail the entire setup if file copying fails
 	}
 
 	return nil
@@ -246,4 +273,74 @@ func CleanupWorktrees() error {
 	}
 
 	return nil
+}
+
+// copyConfiguredFiles copies files specified in config from the main repository to the worktree
+func (g *GitWorktree) copyConfiguredFiles() error {
+	cfg := config.LoadConfig()
+	if len(cfg.CopyFiles) == 0 {
+		return nil
+	}
+
+	var errs []error
+	for _, file := range cfg.CopyFiles {
+		srcPath := filepath.Join(g.repoPath, file)
+		dstPath := filepath.Join(g.worktreePath, file)
+
+		// Check if source file exists
+		if _, err := os.Stat(srcPath); os.IsNotExist(err) {
+			log.WarningLog.Printf("configured file %s does not exist in repository, skipping", file)
+			continue
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("failed to stat %s: %w", file, err))
+			continue
+		}
+
+		// Create destination directory if needed
+		dstDir := filepath.Dir(dstPath)
+		if err := os.MkdirAll(dstDir, 0755); err != nil {
+			errs = append(errs, fmt.Errorf("failed to create directory for %s: %w", file, err))
+			continue
+		}
+
+		// Copy the file
+		if err := copyFile(srcPath, dstPath); err != nil {
+			errs = append(errs, fmt.Errorf("failed to copy %s: %w", file, err))
+			continue
+		}
+
+		log.InfoLog.Printf("copied %s to worktree", file)
+	}
+
+	if len(errs) > 0 {
+		return g.combineErrors(errs)
+	}
+
+	return nil
+}
+
+// copyFile copies a file from src to dst
+func copyFile(src, dst string) error {
+	sourceFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer sourceFile.Close()
+
+	destFile, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer destFile.Close()
+
+	if _, err := io.Copy(destFile, sourceFile); err != nil {
+		return err
+	}
+
+	// Copy file permissions
+	sourceInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	return os.Chmod(dst, sourceInfo.Mode())
 }
